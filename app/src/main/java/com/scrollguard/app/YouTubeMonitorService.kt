@@ -16,7 +16,8 @@ class YouTubeMonitorService : AccessibilityService() {
     private val IGNORED_LABELS = setOf(
         "home", "shorts", "subscriptions", "you", "library",
         "subscribe", "subscribed", "remix", "share", "comments",
-        "comment", "like", "dislike", "search", "create", "more"
+        "comment", "like", "dislike", "search", "create", "more",
+        "save", "download", "clip", "thanks", "ask", "autoplay"
     )
 
     override fun onServiceConnected() {
@@ -45,12 +46,12 @@ class YouTubeMonitorService : AccessibilityService() {
             return
         }
 
-        val inShorts = isInShortsPlayer(root)
-        val inVideoPlayer = !inShorts && hasNodeWithIdOrDesc(
-            root,
-            "next_gen_watch", "watch_player", "player_view",
-            "player_fragment", "time_bar", "player_control_play_pause"
-        )
+        val onFeedTab = isTabSelected(root, "home") ||
+            isTabSelected(root, "subscriptions") ||
+            isTabSelected(root, "you")
+
+        val inShorts = !onFeedTab && isInShortsPlayer(root)
+        val inVideoPlayer = !onFeedTab && !inShorts && isInFullVideoPlayer(root)
 
         if (inShorts && prefs.isShortsLocked()) {
             kickOutOfYouTube("Daily YouTube Shorts limit reached.")
@@ -97,18 +98,45 @@ class YouTubeMonitorService : AccessibilityService() {
         )
     }
 
+    private fun isTabSelected(node: AccessibilityNodeInfo?, tabName: String): Boolean {
+        if (node == null) return false
+        val desc = node.contentDescription?.toString()?.lowercase()?.trim() ?: ""
+        val text = node.text?.toString()?.lowercase()?.trim() ?: ""
+        if ((text == tabName || desc == tabName) && node.isSelected) return true
+        for (i in 0 until node.childCount) {
+            if (isTabSelected(node.getChild(i), tabName)) return true
+        }
+        return false
+    }
+
     private fun isInShortsPlayer(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
         val id = node.viewIdResourceName?.lowercase() ?: ""
         val desc = node.contentDescription?.toString()?.lowercase()?.trim() ?: ""
         val text = node.text?.toString()?.lowercase()?.trim() ?: ""
 
-        if (id.contains("reel_") || id.contains("shorts_")) return true
         if ((text == "shorts" || desc == "shorts") && node.isSelected) return true
+        if (id.contains("reel_watch") || id.contains("reel_recycler") || id.contains("reel_player")) return true
         if (desc == "remix" || text == "remix" || desc.contains("remix this")) return true
 
         for (i in 0 until node.childCount) {
             if (isInShortsPlayer(node.getChild(i))) return true
+        }
+        return false
+    }
+
+    private fun isInFullVideoPlayer(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val id = node.viewIdResourceName?.lowercase() ?: ""
+        val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+        if (id.contains("next_gen_watch") || id.contains("watch_player") ||
+            desc.contains("enter fullscreen") || desc.contains("exit fullscreen") ||
+            desc.contains("minimize")
+        ) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            if (isInFullVideoPlayer(node.getChild(i))) return true
         }
         return false
     }
@@ -121,19 +149,6 @@ class YouTubeMonitorService : AccessibilityService() {
             putExtra("reason", reason)
         }
         startActivity(intent)
-    }
-
-    private fun hasNodeWithIdOrDesc(node: AccessibilityNodeInfo?, vararg needles: String): Boolean {
-        if (node == null) return false
-        val id = node.viewIdResourceName?.lowercase() ?: ""
-        val desc = node.contentDescription?.toString()?.lowercase() ?: ""
-        for (n in needles) {
-            if (id.contains(n) || desc.contains(n)) return true
-        }
-        for (i in 0 until node.childCount) {
-            if (hasNodeWithIdOrDesc(node.getChild(i), *needles)) return true
-        }
-        return false
     }
 
     private fun extractShortsSignature(node: AccessibilityNodeInfo?): String {
@@ -155,8 +170,16 @@ class YouTubeMonitorService : AccessibilityService() {
     private fun extractVideoTitle(node: AccessibilityNodeInfo?): String {
         if (node == null) return ""
         val id = node.viewIdResourceName?.lowercase() ?: ""
-        if ((id.contains("title") || id.contains("video_title")) && !node.text.isNullOrBlank()) {
-            return node.text.toString().trim()
+        val raw = node.text?.toString()?.trim() ?: ""
+        val lower = raw.lowercase()
+
+        if ((id.contains("title") || id.contains("video_title")) && raw.isNotEmpty()) {
+            return raw
+        }
+        if (raw.length >= 15 && !IGNORED_LABELS.contains(lower) &&
+            !raw.contains("views") && !raw.matches(Regex("^\\d+:\\d+.*"))
+        ) {
+            return raw.take(80)
         }
         for (i in 0 until node.childCount) {
             val found = extractVideoTitle(node.getChild(i))
