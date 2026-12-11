@@ -13,6 +13,12 @@ class YouTubeMonitorService : AccessibilityService() {
     private var lastVideoTitle = ""
     private var lastVideoTimestamp = 0L
 
+    private val IGNORED_LABELS = setOf(
+        "home", "shorts", "subscriptions", "you", "library",
+        "subscribe", "subscribed", "remix", "share", "comments",
+        "comment", "like", "dislike", "search", "create", "more"
+    )
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         prefs = PrefsManager(this)
@@ -28,19 +34,18 @@ class YouTubeMonitorService : AccessibilityService() {
             return
         }
 
-        overlay.showOrUpdate(
-            prefs.getShortsUsed(),
-            prefs.getShortsLimit(),
-            prefs.getVideosUsed(),
-            prefs.getVideosLimit()
-        )
+        val root = rootInActiveWindow
+        if (root == null) {
+            overlay.showOrUpdate(
+                prefs.getShortsUsed(),
+                prefs.getShortsLimit(),
+                prefs.getVideosUsed(),
+                prefs.getVideosLimit()
+            )
+            return
+        }
 
-        val root = rootInActiveWindow ?: return
-        val inShorts = hasNodeWithIdOrDesc(
-            root,
-            "reel_watch", "reel_recycler", "reel_player", "reel_progress",
-            "reel_dyn_", "shorts_player", "shorts_video"
-        )
+        val inShorts = isInShortsPlayer(root)
         val inVideoPlayer = !inShorts && hasNodeWithIdOrDesc(
             root,
             "next_gen_watch", "watch_player", "player_view",
@@ -62,7 +67,7 @@ class YouTubeMonitorService : AccessibilityService() {
             val sig = extractShortsSignature(root)
             val scrolled = event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
             val changedShort = sig.isNotEmpty() && sig != lastShortSignature
-            if ((scrolled || changedShort) && now - lastShortTimestamp > 1200L) {
+            if ((scrolled || changedShort) && now - lastShortTimestamp > 1000L) {
                 if (sig.isNotEmpty()) lastShortSignature = sig
                 lastShortTimestamp = now
                 val allowed = prefs.incrementShort()
@@ -92,6 +97,22 @@ class YouTubeMonitorService : AccessibilityService() {
         )
     }
 
+    private fun isInShortsPlayer(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val id = node.viewIdResourceName?.lowercase() ?: ""
+        val desc = node.contentDescription?.toString()?.lowercase()?.trim() ?: ""
+        val text = node.text?.toString()?.lowercase()?.trim() ?: ""
+
+        if (id.contains("reel_") || id.contains("shorts_")) return true
+        if ((text == "shorts" || desc == "shorts") && node.isSelected) return true
+        if (desc == "remix" || text == "remix" || desc.contains("remix this")) return true
+
+        for (i in 0 until node.childCount) {
+            if (isInShortsPlayer(node.getChild(i))) return true
+        }
+        return false
+    }
+
     private fun kickOutOfYouTube(reason: String) {
         overlay.hide()
         performGlobalAction(GLOBAL_ACTION_HOME)
@@ -117,10 +138,12 @@ class YouTubeMonitorService : AccessibilityService() {
 
     private fun extractShortsSignature(node: AccessibilityNodeInfo?): String {
         if (node == null) return ""
-        val id = node.viewIdResourceName?.lowercase() ?: ""
-        val text = node.text?.toString()?.trim() ?: ""
-        if (text.isNotEmpty() && (id.contains("reel") || text.startsWith("@"))) {
-            return text
+        val raw = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
+        val lower = raw.lowercase()
+        if (raw.length >= 6 && !IGNORED_LABELS.contains(lower)) {
+            if (raw.startsWith("@") || raw.length >= 14) {
+                return raw.take(60)
+            }
         }
         for (i in 0 until node.childCount) {
             val found = extractShortsSignature(node.getChild(i))
