@@ -9,6 +9,7 @@ class YouTubeMonitorService : AccessibilityService() {
     private lateinit var prefs: PrefsManager
     private lateinit var overlay: OverlayController
     private var lastShortTimestamp = 0L
+    private var lastShortSignature = ""
     private var lastVideoTitle = ""
     private var lastVideoTimestamp = 0L
 
@@ -27,9 +28,24 @@ class YouTubeMonitorService : AccessibilityService() {
             return
         }
 
+        overlay.showOrUpdate(
+            prefs.getShortsUsed(),
+            prefs.getShortsLimit(),
+            prefs.getVideosUsed(),
+            prefs.getVideosLimit()
+        )
+
         val root = rootInActiveWindow ?: return
-        val inShorts = hasNodeWithIdOrText(root, "reel_watch", "shorts")
-        val inVideoPlayer = !inShorts && hasNodeWithIdOrText(root, "watch_player", "player_view")
+        val inShorts = hasNodeWithIdOrDesc(
+            root,
+            "reel_watch", "reel_recycler", "reel_player", "reel_progress",
+            "reel_dyn_", "shorts_player", "shorts_video"
+        )
+        val inVideoPlayer = !inShorts && hasNodeWithIdOrDesc(
+            root,
+            "next_gen_watch", "watch_player", "player_view",
+            "player_fragment", "time_bar", "player_control_play_pause"
+        )
 
         if (inShorts && prefs.isShortsLocked()) {
             kickOutOfYouTube("Daily YouTube Shorts limit reached.")
@@ -42,8 +58,12 @@ class YouTubeMonitorService : AccessibilityService() {
         }
 
         val now = System.currentTimeMillis()
-        if (inShorts && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            if (now - lastShortTimestamp > 1200L) {
+        if (inShorts) {
+            val sig = extractShortsSignature(root)
+            val scrolled = event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+            val changedShort = sig.isNotEmpty() && sig != lastShortSignature
+            if ((scrolled || changedShort) && now - lastShortTimestamp > 1200L) {
+                if (sig.isNotEmpty()) lastShortSignature = sig
                 lastShortTimestamp = now
                 val allowed = prefs.incrementShort()
                 if (!allowed) {
@@ -51,7 +71,7 @@ class YouTubeMonitorService : AccessibilityService() {
                     return
                 }
             }
-        } else if (inVideoPlayer && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        } else if (inVideoPlayer) {
             val title = extractVideoTitle(root)
             if (title.isNotEmpty() && title != lastVideoTitle && now - lastVideoTimestamp > 3000L) {
                 lastVideoTitle = title
@@ -82,7 +102,7 @@ class YouTubeMonitorService : AccessibilityService() {
         startActivity(intent)
     }
 
-    private fun hasNodeWithIdOrText(node: AccessibilityNodeInfo?, vararg needles: String): Boolean {
+    private fun hasNodeWithIdOrDesc(node: AccessibilityNodeInfo?, vararg needles: String): Boolean {
         if (node == null) return false
         val id = node.viewIdResourceName?.lowercase() ?: ""
         val desc = node.contentDescription?.toString()?.lowercase() ?: ""
@@ -90,16 +110,30 @@ class YouTubeMonitorService : AccessibilityService() {
             if (id.contains(n) || desc.contains(n)) return true
         }
         for (i in 0 until node.childCount) {
-            if (hasNodeWithIdOrText(node.getChild(i), *needles)) return true
+            if (hasNodeWithIdOrDesc(node.getChild(i), *needles)) return true
         }
         return false
+    }
+
+    private fun extractShortsSignature(node: AccessibilityNodeInfo?): String {
+        if (node == null) return ""
+        val id = node.viewIdResourceName?.lowercase() ?: ""
+        val text = node.text?.toString()?.trim() ?: ""
+        if (text.isNotEmpty() && (id.contains("reel") || text.startsWith("@"))) {
+            return text
+        }
+        for (i in 0 until node.childCount) {
+            val found = extractShortsSignature(node.getChild(i))
+            if (found.isNotEmpty()) return found
+        }
+        return ""
     }
 
     private fun extractVideoTitle(node: AccessibilityNodeInfo?): String {
         if (node == null) return ""
         val id = node.viewIdResourceName?.lowercase() ?: ""
-        if (id.contains("title") && !node.text.isNullOrBlank()) {
-            return node.text.toString()
+        if ((id.contains("title") || id.contains("video_title")) && !node.text.isNullOrBlank()) {
+            return node.text.toString().trim()
         }
         for (i in 0 until node.childCount) {
             val found = extractVideoTitle(node.getChild(i))
